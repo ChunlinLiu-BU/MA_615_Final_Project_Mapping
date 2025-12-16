@@ -1,0 +1,426 @@
+---
+title: "MA 615 Final Project"
+format: pdf
+editor: visual
+---
+
+## Mapping of Volcano in Kyushu Island - Japan
+
+## Introduction and Data Sources
+
+For this project, my main island been researched is Kyushu island from Japan. The aspect that I am interested in is how does volcano correlated with tourism. To find the relationship, I also include other sources. My assumption is that one of the tourist attractions is Onsen, which is hot spring and the bathing facilities surrounding it. And an interesting point for this is natural onsen is usually located around volcano. Thus, I think, the provinces with volcano will have more tourists than those provinces that do not have volcano.
+
+All datasets been found is coming from online resources. For the mapping volcano data is from JAM, repsenting [Japan Meteorological Agency](https://www.jma.go.jp/jma/indexe.html). Onsen data is from the site : jpn_Onsen. <https://www.arcgis.com/home/item.html?id=39b2038329b74bbd8215b88dbe6db4d4&utm_source=chatgpt.com> The tourism data is from Japanese governmental cite, which is called e-Stat. <https://www.e-stat.go.jp>.
+
+## Data of Volcano in Kyushu
+
+```{r}
+
+library(foreign)
+library(tidyr)
+library(tidyverse)
+library(ggplot2)
+library(bslib)
+library(dbplyr)
+library(readxl)
+library(sf)
+
+
+volcano_raw_data <- read_excel("volcano_list.xls", col_names = FALSE)
+
+colnames(volcano_raw_data) <- volcano_raw_data[4, ]
+volcano_clean <- volcano_raw_data[-c(1:4), ]
+
+volcano_clean <- volcano_clean |>
+  dplyr::mutate(
+    番号 = as.integer(番号)
+  )
+
+
+
+library(dplyr)
+library(stringr)
+
+kyushu_patterns <- c(
+  "Tsurumidake",
+  "Yufudake",
+  "Kujusan",
+  "Asosan",
+  "Unzendake",
+  "Fukue",
+  "Kirishima",
+  "Yonemaru",
+  "Wakamiko",
+  "Sakurajima",
+  "Ikeda",
+  "Yamagawa",
+  "Kaimondake",
+  "Satsuma"
+)
+
+volcano_kyushu <- volcano_clean %>%
+  filter(
+    str_detect(英名, paste(kyushu_patterns, collapse = "|"))
+  )
+
+
+
+# turing to decimal
+library(dplyr)
+library(stringr)
+
+dms_to_decimal <- function(x) {
+  if (is.na(x)) return(NA_real_)
+  
+  x <- str_trim(x)
+
+  m1 <- str_match(x, "^(\\d+)°(\\d+)′(\\d+(?:\\.\\d+)?)″$")
+  if (!is.na(m1[1,1])) {
+    deg <- as.numeric(m1[1,2])
+    min <- as.numeric(m1[1,3])
+    sec <- as.numeric(m1[1,4])
+    return(deg + min/60 + sec/3600)
+  }
+
+  m2 <- str_match(x, "^(\\d+)°(\\d+(?:\\.\\d+)?)′$")
+  if (!is.na(m2[1,1])) {
+    deg <- as.numeric(m2[1,2])
+    min <- as.numeric(m2[1,3])
+    return(deg + min/60)
+  }
+
+  return(NA_real_)
+}
+
+
+volcano_kyushu <- volcano_kyushu %>%
+  mutate(
+    lat = vapply(`世界測地系・緯度（地理院基準点）`, dms_to_decimal, numeric(1)),
+    lon = vapply(`世界測地系・経度（地理院基準点）`, dms_to_decimal, numeric(1))
+  )
+
+write_csv(volcano_kyushu, "volcano_kyushu.csv")
+
+
+```
+
+### Mapping for Kyushu
+
+```{r}
+
+
+japan_sf <- rnaturalearth::ne_states(
+  country = "japan",
+  returnclass = "sf"
+)
+
+kyushu_sf <- japan_sf %>%
+  filter(name %in% c(
+    "Fukuoka", "Saga", "Nagasaki",
+    "Kumamoto", "Oita", "Miyazaki", "Kagoshima"
+  ))
+
+
+volcano_kyushu_sf <- st_as_sf(
+  volcano_kyushu %>% filter(!is.na(lat), !is.na(lon)),
+  coords = c("lon", "lat"),
+  crs = 4326
+)
+
+kyushu_sf <- st_transform(kyushu_sf, 4326)
+
+# Mapping for Volcano
+ggplot() +
+  geom_sf(
+    data = kyushu_sf,
+    fill = "grey",
+    color = "black",
+    linewidth = 0.4
+  ) +
+  geom_sf(
+    data = volcano_kyushu_sf,
+    color = "red",
+    alpha = 0.6
+  ) +
+  labs(
+    title = "Active Volcanoes in Kyushu - Japan",
+    subtitle = "Locations of active volcanoes based on JMA data"
+  ) +
+  coord_sf(crs = 4326) +
+  theme_minimal()
+
+
+
+
+```
+
+When we look at the map, it is obvious that some of the volcano are not in the border, which is black. This occurs for two main reasons. First, some volcanoes are located very close to the coastline or on small offshore islands, which may not be fully captured by the polygon boundary used to represent the region. Second, the spatial data are stored in geographic coordinates (WGS84), and the map is displayed on a flat surface. Because the Earth is spherical, minor visual shifts can occur when projected onto a two-dimensional map, particularly near coastal and boundary areas. Here is the most accurate map that I can find from JAM. <https://www.data.jma.go.jp/vois/data/filing/souran_eng/location.htm>. By comparing my mapping with this map, it seems like the right half of the volcano points are upward shifted.
+
+## Data of Onsen
+
+```{r}
+
+
+library(sf)
+
+onsen <- st_read(
+  "https://services7.arcgis.com/iEMmryaM5E3wkdnU/arcgis/rest/services/jpn_Onsen/FeatureServer/0/query?where=1=1&outFields=*&f=geojson"
+)
+
+head(onsen)
+
+
+library(dplyr)
+
+onsen <- onsen |>
+  dplyr::rename(heating_type_jp = Name)
+
+
+onsen <- onsen |>
+  dplyr::mutate(
+    heating_type = dplyr::case_when(
+      heating_type_jp == "熱水型"       ~ "Hot-water",
+      heating_type_jp == "蒸気加熱型"   ~ "Steam-heated",
+      heating_type_jp == "伝道加熱型"   ~ "Conductive-heated",
+      heating_type_jp == "その他型"     ~ "Other",
+      TRUE ~ NA_character_
+    )
+  )
+
+
+onsen_volcano <- onsen |>
+  dplyr::filter(heating_type %in% c("Hot-water", "Steam-heated"))
+
+
+library(sf)
+library(dplyr)
+
+onsen_kyushu <- onsen_kyushu %>%
+  mutate(
+    lon = st_coordinates(geometry)[, 1],
+    lat = st_coordinates(geometry)[, 2]
+  )
+
+
+onsen_kyushu <- write_csv(onsen_kyushu, "onsen_kyushu.csv")
+
+```
+
+Here we only keep Hot - water type and Steam - heated type because these types of onsen is more closer to volcano.
+
+### Mapping of Onsen - with volcano location
+
+```{r}
+
+onsen <- st_transform(onsen, 4326)
+
+volcano_region <- st_buffer(volcano_kyushu_sf, dist = 30000)
+
+
+
+
+bbox <- st_bbox(volcano_region)
+
+onsen_kyushu <- st_crop(onsen_volcano, bbox)
+
+
+ggplot() +
+  geom_sf(
+    data = kyushu_sf,
+    fill = "grey",
+    color = "black",
+    linewidth = 0.4
+  ) +
+  geom_sf(data = volcano_region,
+          fill = "red",
+          color = NA,
+          alpha = 0.3) +
+
+  geom_sf(data = volcano_kyushu_sf,
+          color = "red",
+          size = 2) +
+
+  geom_sf(data = onsen_kyushu,
+          aes(color = heating_type),
+          size = 0.8,
+          alpha = 0.7) +
+
+  scale_color_manual(
+    values = c(
+      "Hot-water" = "#1f78b4",
+      "Steam-heated" = "#33a02c"
+    ),
+    name = "Onsen type"
+  ) +
+
+  labs(
+    title = "Spatial distribution of volcanoes and onsen types in Japan",
+    subtitle = "Hot-water and steam-heated onsen are concentrated near volcanic areas",
+    caption = "Grey areas indicate 30 km buffers around active volcanoes"
+  ) +
+
+  theme_minimal()
+
+
+
+
+
+```
+
+According to the map, most hot-water and steam-heated onsen are located within 30 km of active volcanoes. Again, just as the two possible reason of shifting problem appeard in the mapping of Kyushu, some of the onsens are also appeared outside the border.
+
+## Data of Tourism
+
+Here we want to have a brief look on tourism data recent 10 years. We want to look at the trend in between the recent decades, and analysis not only Kyushu, but the whole Japan.
+
+### Data cleaning
+
+```{r}
+
+library(readr)
+
+Tourism_recent_decade_raw_data <- read_csv(
+  "WS_2.Recent Decade Data.csv",
+  locale = locale(encoding = "UTF-16LE")
+)
+
+library(tidyverse)
+
+Tourism_recent_decade_clean <- Tourism_recent_decade_raw_data %>%
+  rename(raw = 1) %>%
+  
+  mutate(
+    year = parse_number(str_extract(raw, "\\d{4}")),
+    value = as.numeric(str_extract(raw, "\\d+$")),
+    region = str_trim(str_remove(raw, "\\s\\d{4}.*"))
+  ) %>%
+  
+  select(region, year, value)
+
+
+Tourism_recent_decade_clean <- write_csv(Tourism_recent_decade_clean, "Tourism_recent_decade_clean.csv")
+
+```
+
+### Time trend
+
+```{r}
+library(tidyverse)
+
+Tourism_recent_decade_clean %>%
+  filter(region == "Kyushu") %>%
+  ggplot(aes(x = year, y = value)) +
+  geom_line(color = "lightblue") +
+  geom_point(color = "lightgreen") +
+  scale_y_continuous(labels = scales::comma) +
+  scale_x_continuous(breaks = seq(2011, 2024, by = 1)) +
+  labs(
+    title = "Trend in the Number of Guests in Kyushu",
+    subtitle = "2011–2024",
+    x = "Year",
+    y = "Number of Guests"
+  ) +
+  theme_minimal()
+
+
+Tourism_recent_decade_clean %>%
+  ggplot(aes(x = year, y = value, color = region)) +
+  geom_line() +
+  geom_point() +
+  scale_y_continuous(labels = scales::comma) +
+  scale_x_continuous(breaks = seq(2011, 2024, by = 1)) +
+  labs(
+    title = "Trends in the Number of Guests by Region",
+    subtitle = "Japan, 2011–2024",
+    x = "Year",
+    y = "Number of Guests",
+    color = "Region"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "right"
+  )
+
+
+```
+
+Here in the chart, we can notice that there is a dramatic decrease and increase in between the years of 2020 and 2022 for all regions in Japan. This is reasonable because that was in COVID. Outside the pandemic period, the number of guests for majority or the region is increasing. And for Kyushu, it had the second highest visits of guest amount all 10 big regions in Japan.
+
+### Visit rate
+
+```{r}
+
+visit_rate_raw <- read_csv("WS_1. Visit Rate Data.csv", locale = locale(encoding = "UTF-16LE"))
+
+
+library(tidyverse)
+
+visit_rate_clean <- visit_rate_raw %>%
+  rename(raw = 1) %>%
+  
+  mutate(
+    prefecture = str_trim(str_extract(raw, "^.+?(?=\\s+Visit Rate)")),
+    measure = str_extract(raw, "Visit Rate\\(.*?\\)"),
+    value = as.numeric(str_extract(raw, "\\d+\\.\\d+$"))
+  ) %>%
+  
+  select(prefecture, measure, value)
+
+
+kyushu_prefectures <- c(
+  "Fukuoka Prefecture",
+  "Saga Prefecture",
+  "Nagasaki Prefecture",
+  "Kumamoto Prefecture",
+  "Oita Prefecture",
+  "Miyazaki Prefecture",
+  "Kagoshima Prefecture"
+)
+
+kyushu_visit_rate_2023 <- visit_rate_clean %>%
+  filter(prefecture %in% kyushu_prefectures) %>%
+  summarise(kyushu_rate = sum(value, na.rm = TRUE))
+
+
+kyushu_visit_rate_2023
+
+visit_rate_clean <- write_csv(visit_rate_clean, "visit_rate_clean.csv")
+
+```
+
+From the table, we can know that 19.103 percents of visitors will visit Kyushu.
+
+```{r}
+visit_rate_summary <- visit_rate_clean %>%
+  mutate(
+    region = if_else(prefecture %in% kyushu_prefectures, "Kyushu", "Rest of Japan")
+  ) %>%
+  group_by(region) %>%
+  summarise(
+    visit_rate = sum(value, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+
+
+
+ggplot(visit_rate_summary, aes(x = region, y = visit_rate, fill = region)) +
+  geom_col(width = 0.6, show.legend = FALSE) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+  labs(
+    title = "Visit Rate: Kyushu vs Rest of Japan",
+    x = NULL,
+    y = "Visit Rate (%)"
+  ) +
+  theme_minimal()
+
+
+
+```
+
+When we look at the Kyushu vs. other prefectures in Japan, we can notice that the rate of tourist visits are only around 20 % among the whole. However, it is higher than other regions, excluding some really famous region like Tokyo and Kyoto.
+
+```{r}
+library(rsconnect)
+    rsconnect::deployApp('/Users/liuchunlin/Desktop/MA 615/MA615 Final Project')
+```
